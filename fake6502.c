@@ -415,7 +415,7 @@ static void (*optable[256])(CPUState *cpu) = {
     beq,sbc,JAM,ISC,nop,sbc,inc,ISC,sed,sbc,nop,ISC,nop,sbc,inc,ISC  // F
 };
 
-static const uint32_t ticktable[256] = {
+static const uint8_t ticktable[256] = {
 //  0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F
     7, 6, 2, 8, 3, 3, 5, 5, 3, 2, 2, 2, 4, 4, 6, 6, // 0
     2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7, // 1

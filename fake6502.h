@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 typedef struct {
-    uint64_t clockticks6502;
+    uint32_t clockticks6502;
     uint16_t PC;
     uint8_t SP, A, X, Y;
     uint8_t status;
