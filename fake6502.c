@@ -12,50 +12,50 @@
 #include <stdbool.h>
 #include "fake6502.h"
 
-static void (*addrtable[256])(void);
-static void (*optable[256])(void);
-static uint8_t penaltyop, penaltyaddr;
-static uint64_t clockticks6502;
+static void (*addrtable[256])(CPUState *cpu);
+static void (*optable[256])(CPUState *cpu);
 
-uint16_t PC;
-uint8_t SP, A, X, Y;
-static bool C, Z, I, D, V, N;
-static uint16_t ea;
-static uint8_t opcode;
+
+//CPUState cpu;
 
 // ------------------ Flags ---------------------------------------------------
 
-static inline void calcZ  (uint8_t  x) { Z = !x; }
-static inline void calcN  (uint8_t  x) { N = x & 0x80; }
-static inline void calcZN (uint8_t x)  { calcZ(x), calcN(x); }
-static inline void calcC  (uint16_t x) { C = x & 0xff00; }
-static inline void calcCZN(uint16_t x) { calcC(x), calcZN(x); }
+static inline void calcZ  (CPUState *cpu, uint8_t  x) { cpu->Z = !x; }
+static inline void calcN  (CPUState *cpu, uint8_t  x) { cpu->N = x & 0x80; }
+static inline void calcZN (CPUState *cpu, uint8_t x)  { calcZ(cpu, x), calcN(cpu, x); }
+static inline void calcC  (CPUState *cpu, uint16_t x) { cpu->C = x & 0xff00; }
+static inline void calcCZN(CPUState *cpu, uint16_t x) { calcC(cpu, x), calcZN(cpu, x); }
 
-static inline void calcV(uint16_t result, uint8_t accu, uint16_t value) {
-    V = (result ^ accu) & (result ^ value) & 0x80;
+static inline void calcV(CPUState *cpu, uint16_t result, uint8_t accu, uint16_t value) {
+    cpu->V = (result ^ accu) & (result ^ value) & 0x80;
 }
 
-void setP(uint8_t x) {
-    N=x&0x80, V=x&0x40, D=x&8, I=x&4, Z=x&2, C=x&1;
+void setP(CPUState *cpu, uint8_t x) {
+    cpu->N = x & 0x80;
+    cpu->V = x & 0x40;
+    cpu->D = x & 8;
+    cpu->I = x & 4;
+    cpu->Z = x & 2;
+    cpu->C = x & 1;
 }
 
-uint8_t getP(void){ return (N<<7)|(V<<6)|(1<<5)|(0<<4)|(D<<3)|(I<<2)|(Z<<1)|C;}
+uint8_t getP(CPUState *cpu){ return (cpu->N<<7)|(cpu->V<<6)|(1<<5)|(0<<4)|(cpu->D<<3)|(cpu->I<<2)|(cpu->Z<<1)|cpu->C;}
 
 // ----------------------------------------------------------------------------
 
-static void push16(uint16_t pushval) {
-    write6502(0x0100 + SP, (pushval >> 8) & 0xFF);
-    write6502(0x0100 + ((SP - 1) & 0xFF), pushval & 0xFF);
-    SP -= 2;
+static void push16(CPUState *cpu, uint16_t pushval) {
+    write6502(0x0100 + cpu->SP, (pushval >> 8) & 0xFF);
+    write6502(0x0100 + ((cpu->SP - 1) & 0xFF), pushval & 0xFF);
+    cpu->SP -= 2;
 }
 
-static void push8(uint8_t pushval) { write6502(0x0100 + SP--, pushval); }
-static uint8_t pull8(void) { return read6502(0x0100 + ++SP); }
+static void push8(CPUState *cpu, uint8_t pushval) { write6502(0x0100 + cpu->SP--, pushval); }
+static uint8_t pull8(CPUState *cpu) { return read6502(0x0100 + ++cpu->SP); }
 
-static uint16_t pull16(void) {
-    SP += 2;
-    return read6502(0x0100 + ((SP - 1) & 0xFF)) | \
-          (read6502(0x0100 + ((SP    ) & 0xFF)) << 8);
+static uint16_t pull16(CPUState *cpu) {
+    cpu->SP += 2;
+    return read6502(0x0100 + ((cpu->SP - 1) & 0xFF)) | \
+          (read6502(0x0100 + ((cpu->SP    ) & 0xFF)) << 8);
 }
 
 static uint16_t read6502word(uint16_t addr) {
@@ -64,318 +64,318 @@ static uint16_t read6502word(uint16_t addr) {
 
 // ------------------ Addressing modes ----------------------------------------
 
-static void imp(void)  { }
-static void acc(void)  { }
-static void imm(void)  { ea = PC++; }
-static void zp(void)   { ea = read6502(PC++); }
-static void zpx(void)  { ea = (read6502(PC++) + X) & 0xff; }
-static void zpy(void)  { ea = (read6502(PC++) + Y) & 0xff; }
-static void abso(void) { ea = read6502word(PC); PC += 2; }
-static void rel(void)  { ea = PC+1; ea += (int8_t )read6502(PC++); }
+static void imp(CPUState *cpu)  { (void)cpu; }
+static void acc(CPUState *cpu)  { (void)cpu; }
+static void imm(CPUState *cpu)  { cpu->ea = cpu->PC++; }
+static void zp(CPUState *cpu)   { cpu->ea = read6502(cpu->PC++); }
+static void zpx(CPUState *cpu)  { cpu->ea = (read6502(cpu->PC++) + cpu->X) & 0xff; }
+static void zpy(CPUState *cpu)  { cpu->ea = (read6502(cpu->PC++) + cpu->Y) & 0xff; }
+static void abso(CPUState *cpu) { cpu->ea = read6502word(cpu->PC); cpu->PC += 2; }
+static void rel(CPUState *cpu)  { cpu->ea = cpu->PC+1; cpu->ea += (int8_t )read6502(cpu->PC++); }
 
-static void absx(void) {
-    ea = read6502word(PC);
-    uint16_t startpage = ea & 0xff00;
-    ea += X;
-    penaltyaddr = startpage != (ea & 0xff00);     // page crossing
-    PC += 2;
+static void absx(CPUState *cpu) {
+    cpu->ea = read6502word(cpu->PC);
+    uint16_t startpage = cpu->ea & 0xff00;
+    cpu->ea += cpu->X;
+    cpu->penaltyaddr = startpage != (cpu->ea & 0xff00);     // page crossing
+    cpu->PC += 2;
 }
 
-static void absy(void) {
-    ea = read6502word(PC);
-    uint16_t startpage = ea & 0xff00;
-    ea += Y;
-    penaltyaddr = startpage != (ea & 0xff00);     // page crossing
-    PC += 2;
+static void absy(CPUState *cpu) {
+    cpu->ea = read6502word(cpu->PC);
+    uint16_t startpage = cpu->ea & 0xff00;
+    cpu->ea += cpu->Y;
+    cpu->penaltyaddr = startpage != (cpu->ea & 0xff00);     // page crossing
+    cpu->PC += 2;
 }
 
-static void ind(void) {
-    ea = read6502word(PC);
-    uint16_t ea2 = (ea & 0xff00) | ((ea + 1) & 0xff); // page wrap bug!
-    ea = read6502(ea) | (read6502(ea2) << 8);
-    PC += 2;
+static void ind(CPUState *cpu) {
+    cpu->ea = read6502word(cpu->PC);
+    uint16_t ea2 = (cpu->ea & 0xff00) | ((cpu->ea + 1) & 0xff); // page wrap bug!
+    cpu->ea = read6502(cpu->ea) | (read6502(ea2) << 8);
+    cpu->PC += 2;
 }
 
-static void indx(void) {
-    ea = ((read6502(PC++) + X) & 0xff);             // page wraparound
-    ea = read6502(ea) | (read6502((ea+1) & 0xff) << 8);
+static void indx(CPUState *cpu) {
+    cpu->ea = ((read6502(cpu->PC++) + cpu->X) & 0xff);             // page wraparound
+    cpu->ea = read6502(cpu->ea) | (read6502((cpu->ea+1) & 0xff) << 8);
 }
 
-static void indy(void) { // (indirect),Y
-    ea = read6502(PC++);
-    ea = read6502(ea) | (read6502((ea+1) & 0xff) << 8);  // page wrap
-    uint16_t startpage = ea & 0xff00;
-    ea += Y;
-    penaltyaddr = startpage != (ea & 0xff00);     // page cross penalty
+static void indy(CPUState *cpu) { // (indirect),Y
+    cpu->ea = read6502(cpu->PC++);
+    cpu->ea = read6502(cpu->ea) | (read6502((cpu->ea+1) & 0xff) << 8);  // page wrap
+    uint16_t startpage = cpu->ea & 0xff00;
+    cpu->ea += cpu->Y;
+    cpu->penaltyaddr = startpage != (cpu->ea & 0xff00);     // page cross penalty
 }
 
 // ----------------------------------------------------------------------------
 
-static inline uint16_t getvalue(void) {
-    return addrtable[opcode] == acc ? A : read6502(ea);
+static inline uint16_t getvalue(CPUState *cpu) {
+    return addrtable[cpu->opcode] == acc ? cpu->A : read6502(cpu->ea);
 }
 
-static inline void putvalue(uint16_t saveval) {
-    if (addrtable[opcode] == acc) A = saveval; else write6502(ea, saveval);
+static inline void putvalue(CPUState *cpu, uint16_t saveval) {
+    if (addrtable[cpu->opcode] == acc) cpu->A = saveval; else write6502(cpu->ea, saveval);
 }
 
 // ------------------ Opcodes -------------------------------------------------
 
-static void and(void) { penaltyop = 1; calcZN(A = A & getvalue()); }
-static void eor(void) { penaltyop = 1; A = A ^ getvalue(); calcZN(A); }
-static void ora(void) { penaltyop = 1; A |= getvalue(); calcZN(A); }
+static void and(CPUState *cpu) { cpu->penaltyop = 1; calcZN(cpu, cpu->A = cpu->A & getvalue(cpu)); }
+static void eor(CPUState *cpu) { cpu->penaltyop = 1; cpu->A = cpu->A ^ getvalue(cpu); calcZN(cpu,cpu->A); }
+static void ora(CPUState *cpu) { cpu->penaltyop = 1; cpu->A |= getvalue(cpu); calcZN(cpu,cpu->A); }
 
-static void branch(bool condition) {
+static void branch(CPUState *cpu, bool condition) {
     if (condition) {
-        uint16_t oldpc = PC;    // for page cross check
-        PC = ea;
-        if ((oldpc & 0xFF00) != (PC & 0xFF00)) clockticks6502 += 2;
-        else clockticks6502++;
+        uint16_t oldpc = cpu->PC;    // for page cross check
+        cpu->PC = cpu->ea;
+        if ((oldpc & 0xFF00) != (cpu->PC & 0xFF00)) cpu->clockticks6502 += 2;
+        else cpu->clockticks6502++;
     }
 }
 
-static void bcc(void) { branch(!C); }
-static void bcs(void) { branch( C); }
-static void bne(void) { branch(!Z); }
-static void beq(void) { branch( Z); }
-static void bpl(void) { branch(!N); }
-static void bmi(void) { branch( N); }
-static void bvc(void) { branch(!V); }
-static void bvs(void) { branch( V); }
+static void bcc(CPUState *cpu) { branch(cpu, !cpu->C); }
+static void bcs(CPUState *cpu) { branch(cpu, cpu->C); }
+static void bne(CPUState *cpu) { branch(cpu, !cpu->Z); }
+static void beq(CPUState *cpu) { branch(cpu, cpu->Z); }
+static void bpl(CPUState *cpu) { branch(cpu, !cpu->N); }
+static void bmi(CPUState *cpu) { branch(cpu, cpu->N); }
+static void bvc(CPUState *cpu) { branch(cpu, !cpu->V); }
+static void bvs(CPUState *cpu) { branch(cpu, cpu->V); }
 
-static void clc(void) { C = 0; }
-static void sec(void) { C = 1; }
-static void cld(void) { D = 0; }
-static void sed(void) { D = 1; }
-static void cli(void) { I = 0; }
-static void sei(void) { I = 1; }
-static void clv(void) { V = 0; }
+static void clc(CPUState *cpu) { cpu->C = 0; }
+static void sec(CPUState *cpu) { cpu->C = 1; }
+static void cld(CPUState *cpu) { cpu->D = 0; }
+static void sed(CPUState *cpu) { cpu->D = 1; }
+static void cli(CPUState *cpu) { cpu->I = 0; }
+static void sei(CPUState *cpu) { cpu->I = 1; }
+static void clv(CPUState *cpu) { cpu->V = 0; }
 
-static void inx(void) { calcZN(++X); }
-static void iny(void) { calcZN(++Y); }
-static void dex(void) { calcZN(--X); }
-static void dey(void) { calcZN(--Y); }
+static void inx(CPUState *cpu) { calcZN(cpu, ++cpu->X); }
+static void iny(CPUState *cpu) { calcZN(cpu, ++cpu->Y); }
+static void dex(CPUState *cpu) { calcZN(cpu, --cpu->X); }
+static void dey(CPUState *cpu) { calcZN(cpu, --cpu->Y); }
 
-static void jmp(void) { PC = ea; }
-static void jsr(void) { push16(PC - 1); PC = ea; }
+static void jmp(CPUState *cpu) { cpu->PC = cpu->ea; }
+static void jsr(CPUState *cpu) { push16(cpu, cpu->PC - 1); cpu->PC = cpu->ea; }
 
-static void lda(void) { penaltyop = 1; A = getvalue(); calcZN(A); }
-static void ldx(void) { penaltyop = 1; X = getvalue(); calcZN(X); }
-static void ldy(void) { penaltyop = 1; Y = getvalue(); calcZN(Y); }
-static void sta(void) { putvalue(A); }
-static void stx(void) { putvalue(X); }
-static void sty(void) { putvalue(Y); }
+static void lda(CPUState *cpu) { cpu->penaltyop = 1; cpu->A = getvalue(cpu); calcZN(cpu, cpu->A); }
+static void ldx(CPUState *cpu) { cpu->penaltyop = 1; cpu->X = getvalue(cpu); calcZN(cpu, cpu->X); }
+static void ldy(CPUState *cpu) { cpu->penaltyop = 1; cpu->Y = getvalue(cpu); calcZN(cpu, cpu->Y); }
+static void sta(CPUState *cpu) { putvalue(cpu, cpu->A); }
+static void stx(CPUState *cpu) { putvalue(cpu, cpu->X); }
+static void sty(CPUState *cpu) { putvalue(cpu, cpu->Y); }
 
-static inline void compare(uint8_t reg, uint8_t value) {
-    calcN(reg - value);
-    C = reg >= value;
-    Z = reg == value;
+static inline void compare(CPUState *cpu, uint8_t reg, uint8_t value) {
+    calcN(cpu, reg - value);
+    cpu->C = reg >= value;
+    cpu->Z = reg == value;
 }
-static void cmp(void) { compare(A, getvalue()); penaltyop = 1; }
-static void cpx(void) { compare(X, getvalue()); }
-static void cpy(void) { compare(Y, getvalue()); }
+static void cmp(CPUState *cpu) { compare(cpu, cpu->A, getvalue(cpu)); cpu->penaltyop = 1; }
+static void cpx(CPUState *cpu) { compare(cpu, cpu->X, getvalue(cpu)); }
+static void cpy(CPUState *cpu) { compare(cpu, cpu->Y, getvalue(cpu)); }
 
-static void pha(void) { push8(A); }
-static void php(void) { push8(getP() | 0x10); }
-static void pla(void) { A = pull8(); calcZN(A); }
-static void plp(void) { uint8_t P = pull8(); setP(P); }
+static void pha(CPUState *cpu) { push8(cpu, cpu->A); }
+static void php(CPUState *cpu) { push8(cpu, getP(cpu) | 0x10); }
+static void pla(CPUState *cpu) { cpu->A = pull8(cpu); calcZN(cpu, cpu->A); }
+static void plp(CPUState *cpu) { uint8_t P = pull8(cpu); setP(cpu, P); }
 
-static void rti(void) { uint8_t P = pull8(); setP(P); PC = pull16(); }
-static void rts(void) { PC = pull16() + 1; }
+static void rti(CPUState *cpu) { uint8_t P = pull8(cpu); setP(cpu, P); cpu->PC = pull16(cpu); }
+static void rts(CPUState *cpu) { cpu->PC = pull16(cpu) + 1; }
 
-static void tax(void) { X = A; calcZN(X); }
-static void tay(void) { Y = A; calcZN(Y); }
-static void tsx(void) { X = SP; calcZN(X); }
-static void txa(void) { A = X; calcZN(A); }
-static void txs(void) { SP = X; }
-static void tya(void) { A = Y; calcZN(A); }
+static void tax(CPUState *cpu) { cpu->X = cpu->A; calcZN(cpu, cpu->X); }
+static void tay(CPUState *cpu) { cpu->Y = cpu->A; calcZN(cpu, cpu->Y); }
+static void tsx(CPUState *cpu) { cpu->X = cpu->SP; calcZN(cpu, cpu->X); }
+static void txa(CPUState *cpu) { cpu->A = cpu->X; calcZN(cpu, cpu->A); }
+static void txs(CPUState *cpu) { cpu->SP = cpu->X; }
+static void tya(CPUState *cpu) { cpu->A = cpu->Y; calcZN(cpu, cpu->A); }
 
-static void bit(void) {
-    uint16_t value = getvalue();
-    calcZ(A & value);
-    N = value & 0x80;
-    V = value & 0x40;
-}
-
-static void brk(void) {
-    push16(++PC);                 // address before next instruction
-    php();
-    I = 1;
-    PC = read6502word(0xfffe);
+static void bit(CPUState *cpu) {
+    uint16_t value = getvalue(cpu);
+    calcZ(cpu, cpu->A & value);
+    cpu->N = value & 0x80;
+    cpu->V = value & 0x40;
 }
 
-static void dec(void) {
-    uint16_t result = getvalue() - 1;
-    calcZN(result);
-    putvalue(result);
+static void brk(CPUState *cpu) {
+    push16(cpu, ++cpu->PC);                 // address before next instruction
+    php(cpu);
+    cpu->I = 1;
+    cpu->PC = read6502word(0xfffe);
 }
 
-static void inc(void) {
-    uint16_t result = getvalue() + 1;
-    calcZN(result);
-    putvalue(result);
+static void dec(CPUState *cpu) {
+    uint16_t result = getvalue(cpu) - 1;
+    calcZN(cpu, result);
+    putvalue(cpu, result);
 }
 
-static void asl(void) {
-    uint16_t result = getvalue() << 1;
-    calcCZN(result);
-    putvalue(result);
+static void inc(CPUState *cpu) {
+    uint16_t result = getvalue(cpu) + 1;
+    calcZN(cpu, result);
+    putvalue(cpu, result);
 }
 
-static void lsr(void) {
-    uint16_t value = getvalue();
+static void asl(CPUState *cpu) {
+    uint16_t result = getvalue(cpu) << 1;
+    calcCZN(cpu, result);
+    putvalue(cpu, result);
+}
+
+static void lsr(CPUState *cpu) {
+    uint16_t value = getvalue(cpu);
     uint16_t result = value >> 1;
-    C = value & 1;
-    calcZN(result);
-    putvalue(result);
+    cpu->C = value & 1;
+    calcZN(cpu, result);
+    putvalue(cpu, result);
 }
 
-static void rol(void) {
-    uint16_t result = (getvalue() << 1) | C;
-    calcCZN(result);
-    putvalue(result);
+static void rol(CPUState *cpu) {
+    uint16_t result = (getvalue(cpu) << 1) | cpu->C;
+    calcCZN(cpu, result);
+    putvalue(cpu, result);
 }
 
-static void ror(void) {
-    uint16_t value = getvalue();
-    uint16_t result = (value >> 1) | (C << 7);
-    C = value & 1;
-    calcZN(result);
-    putvalue(result);
+static void ror(CPUState *cpu) {
+    uint16_t value = getvalue(cpu);
+    uint16_t result = (value >> 1) | (cpu->C << 7);
+    cpu->C = value & 1;
+    calcZN(cpu, result);
+    putvalue(cpu, result);
 }
 
-static void nop(void) {
-    switch (opcode) {
+static void nop(CPUState *cpu) {
+    switch (cpu->opcode) {
         case 0x1C:
         case 0x3C:
         case 0x5C:
         case 0x7C:
         case 0xDC:
         case 0xFC:
-            penaltyop = 1;
+            cpu->penaltyop = 1;
             break;
     }
 }
 
-static void adc(void) {
-    penaltyop = 1;
-    uint16_t value = getvalue();
-    uint16_t result = A + value + C;
-    calcZ(result);
+static void adc(CPUState *cpu) {
+    cpu->penaltyop = 1;
+    uint16_t value = getvalue(cpu);
+    uint16_t result = cpu->A + value + cpu->C;
+    calcZ(cpu, result);
 
-    if (!D) {
-        calcC(result);
-        calcV(result, A, value);
-        calcN(result);
+    if (!cpu->D) {
+        calcC(cpu, result);
+        calcV(cpu, result, cpu->A, value);
+        calcN(cpu, result);
     } else {
-        result = (A & 0x0f) + (value & 0x0f) + C;
+        result = (cpu->A & 0x0f) + (value & 0x0f) + cpu->C;
         if (result >= 0x0a) result = ((result + 0x06) & 0x0f) + 0x10;
-        result += (A & 0xf0) + (value & 0xf0);
-        calcN(result);
-        calcV(result, A, value);
+        result += (cpu->A & 0xf0) + (value & 0xf0);
+        calcN(cpu, result);
+        calcV(cpu, result, cpu->A, value);
         if (result >= 0xa0) result += 0x60;
-        calcC(result);
-        clockticks6502++;
+        calcC(cpu, result);
+        cpu->clockticks6502++;
     }
 
-    A = result;
+    cpu->A = result;
 }
 
-static void sbc(void) {
-    bool cC = C;
-    penaltyop = 1;
-    uint16_t value = getvalue() ^ 0xff;
-    uint16_t result = A + value + C;
-    calcCZN(result);
-    calcV(result, A, value);
+static void sbc(CPUState *cpu) {
+    bool cC = cpu->C;
+    cpu->penaltyop = 1;
+    uint16_t value = getvalue(cpu) ^ 0xff;
+    uint16_t result = cpu->A + value + cpu->C;
+    calcCZN(cpu, result);
+    calcV(cpu, result, cpu->A, value);
 
-    if (D) {
+    if (cpu->D) {
         uint16_t AL, B;
         B = value ^ 0xff;
-        AL = (A & 0x0f) - (B & 0x0f) + cC - 1;
+        AL = (cpu->A & 0x0f) - (B & 0x0f) + cC - 1;
         if(AL & 0x8000)  AL =  ((AL - 0x06) & 0x0f) - 0x10;
-        result = (A & 0xf0) - (B & 0xf0) + AL;
+        result = (cpu->A & 0xf0) - (B & 0xf0) + AL;
         if(result & 0x8000) result -= 0x60;
-        clockticks6502++;
+        cpu->clockticks6502++;
     }
 
-    A = result;
+    cpu->A = result;
 }
 
 // ------------------ Stable undocumented opcodes -----------------------------
 
-static void SLO(void) { asl(); ora(); }
-static void RLA(void) { rol(); and(); penaltyop = 0; }
-static void SRE(void) { lsr(); eor(); penaltyop = 0; }
-static void RRA(void) { ror(); adc(); penaltyop = 0; if (D) clockticks6502--; }
-static void SAX(void) { putvalue(A & X); }
-static void LAX(void) { penaltyop = 1; lda(); ldx(); }
-static void DCP(void) { dec(); cmp(); penaltyop = 0; }
-static void ISC(void) { inc(); sbc(); penaltyop = 0; if (D) clockticks6502--; }
-static void ANC(void) { and(); C = A & 0x80; }
-static void ALR(void) { and(); C = A & 1; A >>= 1; calcZN(A); }
-static void LAS(void) { penaltyop = 1; calcZN(SP = A = X = getvalue() & SP); }
-static void JAM(void) { nop(); }
+static void SLO(CPUState *cpu) { asl(cpu); ora(cpu); }
+static void RLA(CPUState *cpu) { rol(cpu); and(cpu); cpu->penaltyop = 0; }
+static void SRE(CPUState *cpu) { lsr(cpu); eor(cpu); cpu->penaltyop = 0; }
+static void RRA(CPUState *cpu) { ror(cpu); adc(cpu); cpu->penaltyop = 0; if (cpu->D) cpu->clockticks6502--; }
+static void SAX(CPUState *cpu) { putvalue(cpu, cpu->A & cpu->X); }
+static void LAX(CPUState *cpu) { cpu->penaltyop = 1; lda(cpu); ldx(cpu); }
+static void DCP(CPUState *cpu) { dec(cpu); cmp(cpu); cpu->penaltyop = 0; }
+static void ISC(CPUState *cpu) { inc(cpu); sbc(cpu); cpu->penaltyop = 0; if (cpu->D) cpu->clockticks6502--; }
+static void ANC(CPUState *cpu) { and(cpu); cpu->C = cpu->A & 0x80; }
+static void ALR(CPUState *cpu) { and(cpu); cpu->C = cpu->A & 1; cpu->A >>= 1; calcZN(cpu, cpu->A); }
+static void LAS(CPUState *cpu) { cpu->penaltyop = 1; calcZN(cpu, cpu->SP = cpu->A = cpu->X = getvalue(cpu) & cpu->SP); }
+static void JAM(CPUState *cpu) { nop(cpu); }
 
 
-static void ARR(void) {
-    and();
+static void ARR(CPUState *cpu) {
+    and(cpu);
 
-    uint8_t inA = A;
+    uint8_t inA = cpu->A;
 
-    A >>= 1;
-    A |= C << 7;
-    calcZN(A);
+    cpu->A >>= 1;
+    cpu->A |= cpu->C << 7;
+    calcZN(cpu, cpu->A);
 
-    if (!D) {
-        C = A & 0x40;
-        V = C ^ ((A >> 5) & 1);
+    if (!cpu->D) {
+        cpu->C = cpu->A & 0x40;
+        cpu->V = cpu->C ^ ((cpu->A >> 5) & 1);
     } else {
-        V = (A ^ inA) & 0x40;
+        cpu->V = (cpu->A ^ inA) & 0x40;
         if (((inA & 0x0f) + (inA & 0x01)) > 0x05)
-            A = (A & 0xf0) | ((A + 0x06) & 0x0f);
+            cpu->A = (cpu->A & 0xf0) | ((cpu->A + 0x06) & 0x0f);
         if ((uint16_t)inA + (inA & 0x10) >= 0x60) {
-            A += 0x60;
-            C = 1;
+            cpu->A += 0x60;
+            cpu->C = 1;
         } else {
-            C = 0;
+            cpu->C = 0;
         }
     }
 }
 
-static void SBX(void) {
-    uint8_t value = getvalue();
-    X &= A;
-    compare(X, value);
-    X -= value;
+static void SBX(CPUState *cpu) {
+    uint8_t value = getvalue(cpu);
+    cpu->X &= cpu->A;
+    compare(cpu, cpu->X, value);
+    cpu->X -= value;
 }
 
 // ------------------ Unstable undocumented opcodes ---------------------------
 
-static void SHA(void) { putvalue(A & X & ((ea >> 8) + 1)); }
-static void SHX(void) {
-    uint8_t value = X & (((ea - Y) >> 8) + 1);
-    if (((ea - Y) & 0xff) + Y > 0xff)
-        ea = (ea & 0xff) | value << 8;
-    putvalue(value);
+static void SHA(CPUState *cpu) { putvalue(cpu, cpu->A & cpu->X & ((cpu->ea >> 8) + 1)); }
+static void SHX(CPUState *cpu) {
+    uint8_t value = cpu->X & (((cpu->ea - cpu->Y) >> 8) + 1);
+    if (((cpu->ea - cpu->Y) & 0xff) + cpu->Y > 0xff)
+        cpu->ea = (cpu->ea & 0xff) | value << 8;
+    putvalue(cpu, value);
 }
-static void SHY(void) {
-    uint8_t value = Y & (((ea-X) >> 8) + 1);
-    if (((ea - X) & 0xff) + X > 0xff)
-        ea = (ea & 0xff) | value << 8;
-    putvalue(value);
+static void SHY(CPUState *cpu) {
+    uint8_t value = cpu->Y & (((cpu->ea - cpu->X) >> 8) + 1);
+    if (((cpu->ea - cpu->X) & 0xff) + cpu->X > 0xff)
+        cpu->ea = (cpu->ea & 0xff) | value << 8;
+    putvalue(cpu, value);
 }
-static void TAS(void) { SP = A & X; putvalue(SP & ((ea >> 8) + 1));
+static void TAS(CPUState *cpu) { cpu->SP = cpu->A & cpu->X; putvalue(cpu, cpu->SP & ((cpu->ea >> 8) + 1));
 }
 
 // ------------------ Magic constants undocumented opcodes --------------------
 
-static void ANE(void) { A = (A | 0xef) & X & getvalue(); calcZN(A); }
-static void LXA(void) { A = X = ( A | 0xee) & getvalue(); calcZN(A); }
+static void ANE(CPUState *cpu) { cpu->A = (cpu->A | 0xef) & cpu->X & getvalue(cpu); calcZN(cpu, cpu->A); }
+static void LXA(CPUState *cpu) { cpu->A = cpu->X = ( cpu->A | 0xee) & getvalue(cpu); calcZN(cpu, cpu->A); }
 
 // ----------------------------------------------------------------------------
 
-static void (*addrtable[256])(void) = {
+static void (*addrtable[256])(CPUState *cpu) = {
 // 0    1   2    3   4   5   6   7   8    9   A    B    C    D    E    F
   imp,indx,imp,indx, zp, zp, zp, zp,imp, imm,acc, imm,abso,abso,abso,abso, // 0
   rel,indy,imp,indy,zpx,zpx,zpx,zpx,imp,absy,imp,absy,absx,absx,absx,absx, // 1
@@ -395,7 +395,7 @@ static void (*addrtable[256])(void) = {
   rel,indy,imp,indy,zpx,zpx,zpx,zpx,imp,absy,imp,absy,absx,absx,absx,absx  // F
 };
 
-static void (*optable[256])(void) = {
+static void (*optable[256])(CPUState *cpu) = {
 //   0   1   2   3   4   5   6   7   8   9   A   B   C   D   E   F
     brk,ora,JAM,SLO,nop,ora,asl,SLO,php,ora,asl,ANC,nop,ora,asl,SLO, // 0
     bpl,ora,JAM,SLO,nop,ora,asl,SLO,clc,ora,nop,SLO,nop,ora,asl,SLO, // 1
@@ -435,39 +435,39 @@ static const uint32_t ticktable[256] = {
     2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7  // F
 };
 
-int nmi6502(void) {
-    push16(PC);
-    push8(getP());
-    I = 1;
-    PC = read6502word(0xfffa);
+int nmi6502(CPUState *cpu) {
+    push16(cpu, cpu->PC);
+    push8(cpu, getP(cpu));
+    cpu->I = 1;
+    cpu->PC = read6502word(0xfffa);
     return 7;
 }
 
-int reset6502(void) {
-    PC = read6502word(0xfffc);
-    A = X = Y = C = Z = I = D = V = N = 0;
-    SP = 0xFD;
+int reset6502(CPUState *cpu) {
+    cpu->PC = read6502word(0xfffc);
+    cpu->A = cpu->X = cpu->Y = cpu->C = cpu->Z = cpu->I = cpu->D = cpu->V = cpu->N = 0;
+    cpu->SP = 0xFD;
     return 7;
 }
 
-int irq6502(void) {
-    push16(PC);
-    push8(getP());
-    I = 1;
-    PC = read6502word(0xfffe);
+int irq6502(CPUState *cpu) {
+    push16(cpu, cpu->PC);
+    push8(cpu, getP(cpu));
+    cpu->I = 1;
+    cpu->PC = read6502word(0xfffe);
     return 7;
 }
 
-int step6502(void) {
-    opcode = read6502(PC++);
+int step6502(CPUState *cpu) {
+    cpu->opcode = read6502(cpu->PC++);
 
-    penaltyop = 0;
-    penaltyaddr = 0;
-    clockticks6502 = ticktable[opcode];
+    cpu->penaltyop = 0;
+    cpu->penaltyaddr = 0;
+    cpu->clockticks6502 = ticktable[cpu->opcode];
 
-    (*addrtable[opcode])();
-    (*optable[opcode])();
+    (*addrtable[cpu->opcode])(cpu);
+    (*optable[cpu->opcode])(cpu);
 
-    if (penaltyop && penaltyaddr) clockticks6502++;
-    return clockticks6502;
+    if (cpu->penaltyop && cpu->penaltyaddr) cpu->clockticks6502++;
+    return cpu->clockticks6502;
 }
